@@ -387,7 +387,7 @@ def _write_input_par_file(ngrid, lbox, seed, sfmodel, lambdath_tweb, lambdath_tw
     ff.write('write_box = true\n')
     ff.write('check_calibration = false\n')
     ff.write('#---------------------------------------------------------------------\n')
-    ff.write('z = %s\n' % zmin)
+    ff.write('z = 0.\n')
     ff.write('zref = 127.\n')
     ff.write('slength = 5\n')
     ff.write('#---------------------------------------------------------------------\n')
