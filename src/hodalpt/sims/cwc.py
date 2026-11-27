@@ -500,3 +500,50 @@ def sample_galaxies(lbox, ngrid, posxprep, posyprep, poszprep, ncounts):
                         ztot[indstart+num_dm_part:indstart+num_gal_cell] = np.random.uniform(zinf,zsup, size=(num_gal_cell-num_dm_part))
 
     return xtot, ytot, ztot
+def prepare_sorted(posx, posy, posz, ngrid, lbox):
+    """Sort particles by cell. Replaces cwc.prepare_indices_array.
+    Returns sorted float32 positions and start[c]:start[c+1] = particles in cell c."""
+    lcell = lbox / ngrid
+    def idx(p):
+        return np.minimum((p.astype(np.float64) / lcell).astype(np.int64), ngrid - 1)
+    cell = (idx(posx) * ngrid + idx(posy)) * ngrid + idx(posz)
+    order = np.argsort(cell, kind='stable')          # stable: keeps file order within a cell, as the original does
+    start = np.zeros(ngrid**3 + 1, dtype=np.int64)
+    np.cumsum(np.bincount(cell, minlength=ngrid**3), out=start[1:])
+    del cell
+    return posx[order], posy[order], posz[order], start
+
+
+@njit(parallel=True, cache=True)
+def sample_galaxies_sorted_random(lbox, ngrid, xs, ys, zs, start, ncounts):
+    """Like cwc.sample_galaxies, but a cell with more particles than galaxies
+    gets a fresh random subset of its particles on every call."""
+    lcell = lbox / ngrid
+    nc = ncounts.ravel()
+    ncell = nc.size
+    off = np.zeros(ncell + 1, dtype=np.int64)
+    for c in range(ncell):
+        off[c + 1] = off[c] + int(nc[c])
+    xtot = np.zeros(off[ncell]); ytot = np.zeros(off[ncell]); ztot = np.zeros(off[ncell])
+
+    for c in prange(ncell):
+        ng = int(nc[c])
+        if ng == 0:
+            continue
+        s = start[c]; npart = start[c + 1] - s; o = off[c]
+
+        if ng < npart:                                  # random subset of the cell's particles
+            pick = np.random.permutation(npart)[:ng]
+            for q in range(ng):
+                j = s + pick[q]
+                xtot[o + q] = xs[j]; ytot[o + q] = ys[j]; ztot[o + q] = zs[j]
+        else:                                           # use every particle in the cell
+            for q in range(npart):
+                xtot[o + q] = xs[s + q]; ytot[o + q] = ys[s + q]; ztot[o + q] = zs[s + q]
+            if ng > npart:                              # extra galaxies: uniform in the cell
+                ii = c // (ngrid * ngrid); jj = (c // ngrid) % ngrid; kk = c % ngrid
+                for q in range(npart, ng):
+                    xtot[o + q] = np.random.uniform(ii * lcell, (ii + 1) * lcell)
+                    ytot[o + q] = np.random.uniform(jj * lcell, (jj + 1) * lcell)
+                    ztot[o + q] = np.random.uniform(kk * lcell, (kk + 1) * lcell)
+    return xtot, ytot, ztot
