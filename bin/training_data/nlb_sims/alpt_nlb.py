@@ -158,7 +158,7 @@ def measure(xyz):
     counts = field.value.ravel() * (cat.csize / LBOX**3) * (LBOX / PDF_NMESH)**3
     pdf, edges = np.histogram(counts, bins=PDF_BINS, density=False)
 
-    bispec = stats.B0_periodic(xyz.T, w=None, Lbox=LBOX, fft='pyfftw', silent=True)
+    bispec = stats.B0_periodic_threaded(xyz.T, w=None, Lbox=LBOX, fft='pyfftw', silent=True, timing=None)
 
     return dict(
         ngs=xyz.shape[0],
