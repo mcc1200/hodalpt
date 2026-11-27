@@ -12,7 +12,10 @@ Same estimator and same outputs; what changes is how the work is done:
     instead of sweeping three full 360^3 arrays per triangle. Products and
     sums are accumulated in float64, as in the original.
 
-    python bk_threaded.py [nthreads] [--compare]   # timing (and comparison with the original)
+    python bk_threaded.py [nthreads] [--compare] [--dm <ALPT dir>]
+
+times it, and with --compare checks it against the original; --dm runs the test on
+a clustered NLB galaxy catalog built from that directory's ALPT fields.
 '''
 import time
 
@@ -23,6 +26,9 @@ from numba import njit, prange
 from pyspectrum import pyspectrum as PyS
 
 CHUNK = 2048  # cells per chunk: 40 shells x 2048 x 4 bytes = 330 KB, fits in L2
+NBLOCK = 256  # blocks the grid is split into for the triangle sums. Fixed, NOT tied to the
+              # thread count: each block is summed in order by one thread and the blocks are
+              # then added in order, so the result is the same for any number of threads
 
 
 @njit(parallel=True, fastmath=True, cache=True)
@@ -45,7 +51,8 @@ def _triangle_sums(shells, ti, tj, tl, nblock):
 
     shells : (nshell, ncell) float32
     ti, tj, tl : shell row of each triangle side; triangles sharing (ti, tj) must be contiguous
-    nblock : number of independent blocks the cells are split into (>= number of threads)
+    nblock : number of independent blocks the cells are split into; the result depends on
+             it at the rounding level, so keep it fixed (NBLOCK)
     '''
     ncell = shells.shape[1]
     ntri = ti.size
@@ -141,7 +148,7 @@ def Bk_periodic_threaded(xyz, w=None, Lbox=1000., Ngrid=360, step=3, Ncut=3, Nma
         p0k = _shell_sumsq(shells) / Ngrid**3 / Nk[1:]          # p0k[j-1] <-> shell j
         rows = np.ascontiguousarray(tri - 1)
         bsum = _triangle_sums(shells, rows[:, 0].copy(), rows[:, 1].copy(), rows[:, 2].copy(),
-                              4 * nthreads)
+                              NBLOCK)
     finally:
         numba.set_num_threads(old_threads)
     del shells
@@ -173,13 +180,36 @@ def Bk_periodic_threaded(xyz, w=None, Lbox=1000., Ngrid=360, step=3, Ncut=3, Nma
     }
 
 
-if __name__ == '__main__':
-    import sys
-    args = [a for a in sys.argv[1:] if not a.startswith('--')]
-    nthreads = int(args[0]) if args else numba.get_num_threads()
+def _nlb_catalog(dm_dir, seed=3):
+    '''A clustered test catalog: one conservative-prior NLB draw applied to the ALPT
+    fields in dm_dir (nonlocal2, real space), as in the training set. Returns xyz (3, N).'''
+    import os
+    from hodalpt.sims import alpt as CS
+    from hodalpt.priors import sample_bias_realspace_conservative
+    theta = sample_bias_realspace_conservative(seed)
+    xyz = CS.CSbox_galaxy(theta, None, os.path.join(dm_dir, ''), Ngrid=256, Lbox=1000., zsnap=0.5,
+                          bias_model='nonlocal2', subgrid=True, silent=True, rsd=False)
+    return xyz.T
 
-    rng = np.random.default_rng(0)
-    xyz = rng.uniform(0., 1000., size=(3, 600_000))
+
+if __name__ == '__main__':
+    import argparse
+    ap = argparse.ArgumentParser(description='time the threaded bispectrum and compare it with pyspectrum')
+    ap.add_argument('nthreads', type=int, nargs='?', default=numba.get_num_threads())
+    ap.add_argument('--compare', action='store_true', help='also run the original and print the differences')
+    ap.add_argument('--dm', type=str, default=None,
+                    help='ALPT output directory: test on a clustered NLB galaxy catalog built from it '
+                         '(default: 600,000 uniform random points)')
+    args = ap.parse_args()
+    nthreads = args.nthreads
+
+    if args.dm is not None:
+        xyz = _nlb_catalog(args.dm)
+        print('clustered NLB catalog from %s: ngal = %i' % (args.dm, xyz.shape[1]), flush=True)
+    else:
+        xyz = np.random.default_rng(0).uniform(0., 1000., size=(3, 600_000))
+        print('uniform random catalog: n = %i (q123 is ill-conditioned here: P - shot noise ~ 0)'
+              % xyz.shape[1], flush=True)
 
     Bk_periodic_threaded(xyz[:, :1000], nthreads=nthreads)  # compile
     for _ in range(2):
@@ -189,12 +219,16 @@ if __name__ == '__main__':
         print('threaded (%i threads): %.1f s  %s' % (nthreads, time.time() - t0,
               {k: round(v, 1) for k, v in T.items()}), flush=True)
 
-    if '--compare' in sys.argv:
+    if args.compare:
         t0 = time.time()
         old = PyS.Bk_periodic(xyz, Lbox=1000., Ngrid=360, step=3, Ncut=3, Nmax=40, fft='pyfftw')
-        print('original: %.1f s' % (time.time() - t0))
-        for key in ('i_k1', 'i_k2', 'i_k3', 'p0k1', 'p0k2', 'p0k3', 'b123', 'q123', 'counts', 'b123_sn'):
+        print('original: %.1f s' % (time.time() - t0), flush=True)
+        for key in ('i_k1', 'i_k2', 'i_k3', 'counts', 'p0k1', 'p0k2', 'p0k3', 'b123_sn', 'b123', 'q123'):
             a, b = np.asarray(old[key], float), np.asarray(new[key], float)
             assert a.shape == b.shape, (key, a.shape, b.shape)
-            # relative to the typical size of the quantity (b123 and q123 cross zero)
-            print('%-8s max |diff| / rms = %.2e' % (key, np.abs(a - b).max() / np.sqrt(np.mean(a**2))))
+            if np.array_equal(a, b):
+                print('%-8s identical' % key)
+            else:
+                rel = np.abs(a - b) / np.abs(a)
+                print('%-8s per-triangle relative difference: max = %.1e, median = %.1e'
+                      % (key, rel.max(), np.median(rel)))
