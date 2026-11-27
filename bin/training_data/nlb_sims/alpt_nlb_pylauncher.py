@@ -98,8 +98,10 @@ def run_alpt_nlb_pylauncher(idx_batch, tag, nodes=4, time=4., queue='normal', co
         'module load pylauncher',
         '',
         '# the cores pylauncher reserves per task are this task\'s own, so let',
-        '# webonx (if OpenMP) and numpy use them',
+        '# webonx (if OpenMP), numpy and the threaded bispectrum use them',
         'export OMP_NUM_THREADS=%i' % cores,
+        '# numba otherwise sizes its thread pool to the whole node, in each task',
+        'export NUMBA_NUM_THREADS=%i' % cores,
         'export HDF5_USE_FILE_LOCKING=FALSE',
         '',
         'python %s launch %s %s_${SLURM_JOB_ID} %i'

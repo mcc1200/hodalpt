@@ -14,11 +14,14 @@ idx_cosmo is the row of theta_cosmo / theta_nlb in paramlist.h5.
                 per-realization arrays have leading axis N_REAL, row j <-> theta_nlb[idx_cosmo, j]
 
 A realization whose bias model or measurement fails is recorded with ok=False
-and NaN rows rather than killing the block. Exits non-zero if the ALPT outputs
+and NaN rows rather than killing the block. Each realization is checkpointed to
+spec.noRSD.<idx_cosmo>.h5.partial as it finishes, and a rerun resumes from there
+(--overwrite discards it). Exits non-zero if the ALPT outputs
 are incomplete, or if every realization fails (DM files are then kept).
 '''
 import os
 import sys
+import time
 import traceback
 from pathlib import Path
 
@@ -33,6 +36,9 @@ SEED_IC  = 20261127  # ALPT IC seed for cosmology i:          SEED_IC + i
 SEED_GAL = 20261128  # galaxy sampling seed for (i, j):       SEED_GAL + (i * N_REAL + j) * SEED_STRIDE
 SEED_STRIDE = 1000   # > 2 * NGRID: CSbox_galaxy seeds one stream per grid slab in two functions
 NGRID, LBOX, ZSNAP = 256, 1000., 0.5
+
+# threads for the bispectrum: the cores the launcher reserves for this task
+NTHREADS = int(os.environ.get('OMP_NUM_THREADS', 10))
 
 DM_FILES = [
     'super_deltaBOX.dat', 'Tweb_.dat', 'TwebDelta_.dat',
@@ -97,10 +103,10 @@ REAL_KEYS = ['ok', 'theta', 'ngs', 'p0', 'shotnoise', 'cic_pdf', 'b123', 'q123']
 FILE_KEYS = ['cosmo', 'k', 'nmodes', 'cic_pdf_edges', 'i_k1', 'i_k2', 'i_k3']
 
 def bias_complete(idx_cosmo, root=NLB_ROOT):
-    """True if the block file is an openable h5 with every key save_block() writes.
+    """True if the block file is an openable h5 with every key the bias stage writes.
 
-    The file is written to a temp name and renamed, so it only exists once all
-    N_REAL realizations have been attempted."""
+    Realizations are checkpointed to <file>.partial, which is renamed to the block
+    file by finalize_block(), so it only exists once all N_REAL have been attempted."""
     f = alpt_paths(idx_cosmo, root)['fname_NLB']
     if not f.is_file():
         return False
@@ -143,22 +149,32 @@ PDF_NMESH = 40
 PDF_BINS  = np.arange(-0.5, 85.5, 1)
 
 def measure(xyz):
-    """P0(k), CIC PDF and bispectrum of one galaxy catalog; returns a dict of arrays."""
+    """P0(k), CIC PDF and bispectrum of one galaxy catalog.
+    Returns (dict of arrays, dict of seconds per stage)."""
     from nbodykit.lab import ArrayCatalog, FFTPower
     from hodalpt import stats
+    T = {}
 
+    t0 = time.time()
     cat = ArrayCatalog({'Position': xyz}, BoxSize=LBOX)
     r   = FFTPower(cat, mode='2d', Nmesh=PK_NMESH, dk=PK_DK, kmin=PK_KMIN,
                    Nmu=10, los=[0, 0, 1], poles=[0])
     poles = r.poles
+    T['pk'] = time.time() - t0
 
+    t0 = time.time()
     mesh  = cat.to_mesh(Nmesh=PDF_NMESH, BoxSize=LBOX, resampler='cic',
                         compensated=False, interlaced=False)
     field = mesh.paint(mode='real')
     counts = field.value.ravel() * (cat.csize / LBOX**3) * (LBOX / PDF_NMESH)**3
     pdf, edges = np.histogram(counts, bins=PDF_BINS, density=False)
+    T['pdf'] = time.time() - t0
 
-    bispec = stats.B0_periodic_threaded(xyz.T, w=None, Lbox=LBOX, fft='pyfftw', silent=True, timing=None)
+    t0 = time.time()
+    T_bk = {}
+    bispec = stats.B0_periodic_threaded(xyz.T, Lbox=LBOX, nthreads=NTHREADS, timing=T_bk)
+    T['bk'] = time.time() - t0
+    T.update({'bk:' + k: v for k, v in T_bk.items()})
 
     return dict(
         ngs=xyz.shape[0],
@@ -168,60 +184,101 @@ def measure(xyz):
         cic_pdf=pdf / pdf.sum(), cic_pdf_edges=edges,
         i_k1=bispec['i_k1'], i_k2=bispec['i_k2'], i_k3=bispec['i_k3'],
         b123=bispec['b123'], q123=bispec['q123'],
-    )
+    ), T
 
-def run_bias_block(idx_cosmo, theta_nlb, nlb_keys, dm_dir):
-    """Apply each NLB realization to the same DM field. Returns a list of
-    measure() dicts, with None where a realization failed."""
+# ---------------- block file with per-realization checkpointing ----------------
+# Realizations are written one at a time to <fname>.partial, which also holds a
+# 'done' mask. Once all N_REAL have been attempted it is renamed to <fname>, so the
+# final file still only exists when the block is complete (see bias_complete).
+
+def partial_path(fname):
+    return str(fname) + '.partial'
+
+def open_partial(fname, theta_nlb, cosmo):
+    """Create the checkpoint file, or reuse one left by an interrupted run.
+    Returns the 'done' mask (N_REAL,): realizations already attempted."""
+    part = partial_path(fname)
+    n_real = len(theta_nlb)
+    theta = theta_nlb.reshape(n_real, -1)  # (N_REAL, 80), NLB_KEYS-major
+    if os.path.isfile(part):
+        try:
+            with h5py.File(part, 'r') as f:
+                # only reuse it if it was made for these parameters
+                if np.array_equal(f['theta'][:], theta) and np.array_equal(f['cosmo'][:], cosmo):
+                    return f['done'][:]
+            print(f'{part} was written for different parameters, starting over', flush=True)
+        except (OSError, KeyError):  # killed mid-write
+            print(f'{part} is unreadable, starting over', flush=True)
+        os.remove(part)
+    with h5py.File(part, 'w') as f:
+        f['done']  = np.zeros(n_real, dtype=bool)
+        f['ok']    = np.zeros(n_real, dtype=bool)
+        f['theta'] = theta
+        f['cosmo'] = cosmo
+        f.attrs['BoxSize'] = LBOX
+        f.attrs['Nmesh']   = PK_NMESH
+        f.attrs['kmin']    = PK_KMIN
+        f.attrs['dk']      = PK_DK
+        f.attrs['cic_pdf_Nmesh'] = PDF_NMESH
+    return np.zeros(n_real, dtype=bool)
+
+def save_realization(fname, j, res):
+    """Record realization j in the checkpoint file; res is a measure() dict, or None if it failed."""
+    with h5py.File(partial_path(fname), 'a') as f:
+        n_real = f['done'].shape[0]
+        if res is not None:
+            if 'p0' not in f:  # first success: allocate the per-realization arrays, write the shared ones
+                f.create_dataset('ngs', data=np.zeros(n_real, dtype=np.int64))
+                for key in ('p0', 'shotnoise', 'cic_pdf', 'b123', 'q123'):
+                    f.create_dataset(key, data=np.full((n_real,) + np.shape(res[key]), np.nan))
+                for key in ('k', 'nmodes', 'cic_pdf_edges', 'i_k1', 'i_k2', 'i_k3'):
+                    f[key] = res[key]  # identical for every realization
+            for key in ('ngs', 'p0', 'shotnoise', 'cic_pdf', 'b123', 'q123'):
+                f[key][j] = res[key]
+            f['ok'][j] = True
+        f['done'][j] = True
+
+def finalize_block(fname):
+    """Rename the checkpoint file to the final block file. Returns the number of
+    successful realizations; if that is 0 the checkpoint is left in place."""
+    part = partial_path(fname)
+    with h5py.File(part, 'a') as f:
+        assert f['done'][:].all(), 'finalize_block called before every realization was attempted'
+        n_ok = int(f['ok'][:].sum())
+        if n_ok > 0:
+            del f['done']
+    if n_ok > 0:
+        os.replace(part, fname)
+    return n_ok
+
+def run_bias_block(idx_cosmo, theta_nlb, cosmo, nlb_keys, dm_dir, fname):
+    """Apply each NLB realization to the same DM field, checkpointing each one.
+    Realizations already in the checkpoint file are skipped."""
     from hodalpt.sims import alpt as CS
     n_real = len(theta_nlb)
-    out = []
-    for j in range(n_real):
+    done = open_partial(fname, theta_nlb, cosmo)
+    if done.any():
+        print('cosmo %i: resuming, %i/%i realizations already done' % (idx_cosmo, done.sum(), n_real), flush=True)
+    for j in np.flatnonzero(~done):
         theta_gal = dict(zip(nlb_keys, theta_nlb[j]))  # (4, 4) arrays
         try:
+            t0 = time.time()
             # CSbox_galaxy builds the velocity filenames with `dm_dir + 'VEx...'`, so dm_dir
             # needs a trailing slash. Its seed defaults to a constant: set it per realization.
             xyz = CS.CSbox_galaxy(theta_gal, None, os.path.join(dm_dir, ''), Ngrid=NGRID,
                                   Lbox=LBOX, zsnap=ZSNAP, bias_model='nonlocal2',
                                   subgrid=True, silent=True, rsd=False,
                                   seed=SEED_GAL + (idx_cosmo * n_real + j) * SEED_STRIDE)
-            out.append(measure(xyz))
-            print('cosmo %i real %i: ngal = %i' % (idx_cosmo, j, xyz.shape[0]), flush=True)
+            t_gal = time.time() - t0
+            res, T = measure(xyz)
+            print('cosmo %i real %i: ngal = %i  [s: galaxies %.1f, %s]'
+                  % (idx_cosmo, j, xyz.shape[0], t_gal, ', '.join('%s %.1f' % kv for kv in T.items())),
+                  flush=True)
         except Exception:
             print('cosmo %i real %i FAILED:' % (idx_cosmo, j), flush=True)
             traceback.print_exc()
-            out.append(None)
-    return out
-
-def save_block(fname, results, theta_nlb, cosmo):
-    """Stack the per-realization results into one h5 (written atomically)."""
-    n_real = len(results)
-    ok   = np.array([r is not None for r in results])
-    good = results[int(np.argmax(ok))]  # any successful realization, for shapes and shared arrays
-
-    def stack(key, dtype=float):
-        arr = np.full((n_real,) + np.shape(good[key]), np.nan if dtype is float else 0, dtype=dtype)
-        for j, r in enumerate(results):
-            if r is not None:
-                arr[j] = r[key]
-        return arr
-
-    tmp = str(fname) + '.tmp'
-    with h5py.File(tmp, 'w') as f:
-        f['ok']    = ok
-        f['theta'] = theta_nlb.reshape(n_real, -1)  # (N_REAL, 80), NLB_KEYS-major
-        f['cosmo'] = cosmo
-        f['ngs']   = stack('ngs', dtype=np.int64)
-        for key in ('p0', 'shotnoise', 'cic_pdf', 'b123', 'q123'):
-            f[key] = stack(key)
-        for key in ('k', 'nmodes', 'cic_pdf_edges', 'i_k1', 'i_k2', 'i_k3'):
-            f[key] = good[key]  # identical for every realization
-        f.attrs['BoxSize'] = LBOX
-        f.attrs['Nmesh']   = PK_NMESH
-        f.attrs['kmin']    = PK_KMIN
-        f.attrs['dk']      = PK_DK
-        f.attrs['cic_pdf_Nmesh'] = PDF_NMESH
-    os.replace(tmp, fname)
+            res = None
+        save_realization(fname, j, res)
 
 
 if __name__ == '__main__':
@@ -246,6 +303,9 @@ if __name__ == '__main__':
     p['dm_dir'].mkdir(exist_ok=True, parents=True)
     p['fname_NLB'].parent.mkdir(exist_ok=True, parents=True)
 
+    if overwrite and os.path.isfile(partial_path(fname_NLB)):
+        os.remove(partial_path(fname_NLB))  # --overwrite also discards checkpointed realizations
+
     if do_dm:
         run_alpt_dm(idx_cosmo, cosmo_dict, dm_dir)
 
@@ -256,13 +316,14 @@ if __name__ == '__main__':
         sys.exit(1)
 
     if do_bias:
-        results = run_bias_block(idx_cosmo, theta_nlb, nlb_keys, dm_dir)
-        n_ok = sum(r is not None for r in results)
-        print(f'cosmology {idx_cosmo}: {n_ok}/{len(results)} realizations succeeded', flush=True)
+        print(f'bias stage for cosmology {idx_cosmo} with {NTHREADS} threads', flush=True)
+        run_bias_block(idx_cosmo, theta_nlb, cosmo, nlb_keys, dm_dir, fname_NLB)
+        n_ok = finalize_block(fname_NLB)
+        print(f'cosmology {idx_cosmo}: {n_ok}/{len(theta_nlb)} realizations succeeded', flush=True)
         if n_ok == 0:
-            print(f'every realization failed for cosmology {idx_cosmo}, keeping DM files', flush=True)
+            print(f'every realization failed for cosmology {idx_cosmo}, keeping DM files '
+                  f'(rerun with --overwrite to retry)', flush=True)
             sys.exit(1)
-        save_block(fname_NLB, results, theta_nlb, cosmo)
 
         # prune only after the block is re-opened and verified; --keep-dm opts out
         if '--keep-dm' not in flags:
