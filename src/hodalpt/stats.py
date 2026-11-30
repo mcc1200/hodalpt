@@ -291,3 +291,61 @@ def B0_periodic_threaded(xyz, w=None, Lbox=1000, nthreads=None, silent=True, tim
         'meta': {'Lbox': Lbox, 'Ngrid': Ngrid, 'step': step, 'Ncut': Ncut, 'Nmax': Nmax,
                  'N': N, 'nbar': nbar, 'kf': kf},
     }
+
+def measure(xyz, Lbox=1000., nthreads=None):
+    ''' summary statistics of one real-space galaxy catalog in a periodic box,
+    with the fixed choices of the NLB flow training set: P0(k) (nbodykit FFTPower,
+    Nmesh=256, dk=0.005, kmin=0.008, shot noise subtracted), the CIC count PDF
+    (Nmesh=40, counts 0..84) and the bispectrum (`B0_periodic_threaded`).
+
+    :param xyz:
+        Nx3 dimensional array of the positions of objects (note: `B0_periodic_threaded`
+        itself takes 3xN)
+
+    :param Lbox: (default: 1000.)
+        box size
+
+    :param nthreads: (default: numba's current thread count)
+        threads for the bispectrum
+
+    :return res, T:
+        res is a dictionary with 'ngs', 'k', 'nmodes', 'p0', 'shotnoise', 'cic_pdf',
+        'cic_pdf_edges', 'i_k1', 'i_k2', 'i_k3', 'b123', 'q123'; T is a dictionary
+        of the seconds spent in each stage
+    '''
+    from nbodykit.lab import ArrayCatalog, FFTPower
+    pk_nmesh, pk_dk, pk_kmin = 256, 0.005, 0.008
+    pdf_nmesh = 40
+    pdf_bins = np.arange(-0.5, 85.5, 1)
+    T = {}
+
+    t0 = time.time()
+    cat = ArrayCatalog({'Position': xyz}, BoxSize=Lbox)
+    r   = FFTPower(cat, mode='2d', Nmesh=pk_nmesh, dk=pk_dk, kmin=pk_kmin,
+                   Nmu=10, los=[0, 0, 1], poles=[0])
+    poles = r.poles
+    T['pk'] = time.time() - t0
+
+    t0 = time.time()
+    mesh  = cat.to_mesh(Nmesh=pdf_nmesh, BoxSize=Lbox, resampler='cic',
+                        compensated=False, interlaced=False)
+    field = mesh.paint(mode='real')
+    counts = field.value.ravel() * (cat.csize / Lbox**3) * (Lbox / pdf_nmesh)**3
+    pdf, edges = np.histogram(counts, bins=pdf_bins, density=False)
+    T['pdf'] = time.time() - t0
+
+    t0 = time.time()
+    T_bk = {}
+    bispec = B0_periodic_threaded(xyz.T, Lbox=Lbox, nthreads=nthreads, timing=T_bk)
+    T['bk'] = time.time() - t0
+    T.update({'bk:' + k: v for k, v in T_bk.items()})
+
+    return dict(
+        ngs=xyz.shape[0],
+        k=poles['k'], nmodes=poles['modes'],
+        p0=poles['power_0'].real - poles.attrs['shotnoise'],
+        shotnoise=poles.attrs['shotnoise'],
+        cic_pdf=pdf / pdf.sum(), cic_pdf_edges=edges,
+        i_k1=bispec['i_k1'], i_k2=bispec['i_k2'], i_k3=bispec['i_k3'],
+        b123=bispec['b123'], q123=bispec['q123'],
+    ), T
