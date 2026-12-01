@@ -5,9 +5,9 @@ import torch
 from torch import nn
 # from torch.utils.tensorboard.writer import SummaryWriter
 import optuna
-# from utils.py (in hodalpt/bin/npe)
+# from npe_utils.py (in hodalpt/bin/npe)
 # from scipy.special import erf, erfinv
-from utils import training_data, train_val_split, inv_cdf_transform, get_prior_bounds
+from npe_utils import training_data, train_val_split, inv_cdf_transform, get_prior_bounds
 from sbi import utils as Ut
 from sbi.neural_nets import posterior_nn
 from sbi import inference as Inference
@@ -18,6 +18,8 @@ import matplotlib.pyplot as plt
 output_dir = '/Users/mcc3842/CosmicSim2025/hodalpt/bin/npe' # local
 #output_dir = '/corral/utexas/AST25023/simbig/npe'
 # output_dir = '/work/11053/mcasas/ls6/hodalpt/bin/npe' # for now, writing to work
+studies_dir   = os.path.join(output_dir, 'studies')
+test_data_dir = os.path.join(output_dir, 'test_data')
 infn = '/Users/mcc3842/CosmicSim2025/hodalpt/bin/sense/alpt_dataset.hdf5'
 # infn = '/work/11053/mcasas/ls6/hodalpt/bin/sense/alpt_dataset.hdf5'
 
@@ -59,7 +61,7 @@ if cosmo_only == True:
     # x = x[::2]
     theta_t = theta_t[:, :5]
 
-test_data_path = os.path.join(output_dir, test_name)
+test_data_path = os.path.join(test_data_dir, test_name)
 x_train, y_train = train_val_split(theta_t, x, seed, n_test=100, save_path=test_data_path)
 # x_train = torch.log(x_train)
 print('reserving 100 sims for testing at '+str(test_data_path))
@@ -80,9 +82,8 @@ study_name = 'qphi.exp1.%s.%s.%s.%s' % (
     ['full', 'cosmo_only'][cosmo_only]          # full (all 57 params) or cosmo only
 )
 n_jobs     = 1
-if not os.path.isdir(os.path.join(output_dir, study_name)): 
-    os.system('mkdir %s' % os.path.join(output_dir, study_name))
-storage    = 'sqlite:///%s/%s/%s.db' % (output_dir, study_name, study_name)
+os.makedirs(os.path.join(studies_dir, study_name), exist_ok=True)
+storage    = 'sqlite:///%s/%s/%s.db' % (studies_dir, study_name, study_name)
 n_startup_trials = 20
 
 n_blocks_min, n_blocks_max = 2, 10
@@ -135,7 +136,7 @@ def Objective(trial):
     
     # save trained NPE  
     qphi    = anpe.build_posterior(p_theta_x_est)
-    fqphi   = os.path.join(output_dir, study_name, '%s.%i.pt' % (study_name, trial.number))
+    fqphi   = os.path.join(studies_dir, study_name, '%s.%i.pt' % (study_name, trial.number))
     torch.save(qphi, fqphi)
         
     best_validation_loss = anpe._summary['best_validation_loss'][0]

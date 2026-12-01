@@ -467,7 +467,7 @@ def make_bk_figure(sels, bk, out_path):
         axr.set_ylabel(r'$\Delta Q_{123}$')
         if r == len(labels) - 1:
             axr.set_xlabel('triangle configuration index, largest-side order')
-
+    fig.tight_layout()
     fig.savefig(out_path, dpi=150, bbox_inches='tight')
     plt.close(fig)
     print('saved', out_path)

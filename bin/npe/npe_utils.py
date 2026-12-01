@@ -71,6 +71,7 @@ def load_data(f, kmin, kmax, has_p2=True, has_pdf=True):
     p2 is returned as None rather than read.
     '''
     theta = f['theta'][...]
+    cosmo = f['cosmo'][...]
     k = f['k'][...]
     p0 = f['p0'][...]
     p2 = f['p2'][...] if has_p2 else None
@@ -89,9 +90,10 @@ def load_data(f, kmin, kmax, has_p2=True, has_pdf=True):
 
     k_fund = 2 * np.pi / 1000.
     # i_k1/i_k2/i_k3 are (N_sims, N_triangles); triangle configs are identical across sims
-    k1 = i_k1[0] * k_fund
-    k2 = i_k2[0] * k_fund
-    k3 = i_k3[0] * k_fund
+    # (nlb_flow_trainset.hdf5 stores them once, as (N_triangles,): atleast_2d handles both)
+    k1 = np.atleast_2d(i_k1)[0] * k_fund
+    k2 = np.atleast_2d(i_k2)[0] * k_fund
+    k3 = np.atleast_2d(i_k3)[0] * k_fund
 
 
 
@@ -100,7 +102,7 @@ def load_data(f, kmin, kmax, has_p2=True, has_pdf=True):
 
     b123 = b123[:, klim]   # compress to valid triangles only; shape (N, N_valid)
     q123 = q123[:, klim]   # avoids masked fill-value corruption downstream
-    return theta, ngs, p0, p2, q123, pdf, klim
+    return theta, cosmo, ngs, p0, p2, q123, pdf, klim
 
 def get_nlb_bounds():
     """
@@ -200,20 +202,20 @@ def get_nlb_bounds_conservative():
     nmean_b = np.full((4, 4, 2), [0., _EPS])
     nmean_b[0, 0] = [3e-5, 3e-4]   # knots,     density 0 
     nmean_b[0, 1] = [1e-5, 1e-4]   # knots,     density 1 
-    nmean_b[0, 2] = [1e-6, 1e-5]   # knots,     density 2
+    nmean_b[0, 2] = [1e-7, 1e-5]   # knots,     density 2
     nmean_b[1, 0] = [1e-5, 1e-4]   # filaments, density 0
     nmean_b[1, 1] = [5e-5, 5e-4]   # filaments, density 1 
-    nmean_b[1, 2] = [1e-5, 1e-4]   # filaments, density 2
-    nmean_b[2, 0] = [1e-6, 1e-5]   # sheets,    density 0
-    nmean_b[2, 1] = [5e-6, 5e-5]   # sheets,    density 1
-    nmean_b[2, 2] = [5e-6, 5e-5]   # sheets,    density 2
+    nmean_b[1, 2] = [1e-6, 1e-5]   # filaments, density 2
+    nmean_b[2, 0] = [1e-7, 1e-5]   # sheets,    density 0
+    nmean_b[2, 1] = [1e-6, 1e-5]   # sheets,    density 1
+    nmean_b[2, 2] = [1e-7, 5e-6]   # sheets,    density 2
     nmean_b = nmean_b.reshape(16, 2)
 
-    # rhoeps: uniform [1.0, 20]
-    rhoeps_b = _block(1.0, 20.)
+    # rhoeps: uniform [1.0, 200]
+    rhoeps_b = _block(1.0, 200.)
 
     # eps: uniform [0, 4]
-    eps_b = _block(0., 4.)
+    eps_b = _block(0.01, 4.)
 
     return np.vstack([alpha_b, beta_b, nmean_b, rhoeps_b, eps_b])  # (80, 2)
 
@@ -261,6 +263,38 @@ def inv_cdf_transform(x, bounds):
     """ Transform from a Uniform with bounds (which is x) to a Gaussian
     """
     return _inv_gaussian_cdf((x - bounds[0]) / (bounds[1] - bounds[0]), 0, 1)
+
+def _nmean_cols(idx):
+    """True where a column of the (80,) NLB theta (given by its index) is an nmean."""
+    idx = np.asarray(idx)
+    return (idx >= 32) & (idx < 48)
+
+
+def nlb_theta_to_gauss(theta, idx, bounds):
+    """Physical NLB theta -> Gaussianized theta.
+
+    theta  : (N, len(idx)) columns `idx` of the (80,) NLB vector
+    bounds : (80, 2) prior bounds, e.g. get_nlb_bounds_conservative()
+
+    nmean is log-uniform in the prior, so it is transformed in log10 (with log10
+    bounds); everything else is uniform. Inverse: gauss_to_nlb_theta.
+    """
+    theta, b = np.array(theta, dtype=float), np.array(bounds[idx], dtype=float)
+    m = _nmean_cols(idx)
+    theta[..., m] = np.log10(theta[..., m])
+    b[m] = np.log10(b[m])
+    return inv_cdf_transform(theta, b.T)
+
+
+def gauss_to_nlb_theta(theta_t, idx, bounds):
+    """Inverse of nlb_theta_to_gauss: Gaussianized theta -> physical NLB theta."""
+    b = np.array(bounds[idx], dtype=float)
+    m = _nmean_cols(idx)
+    b[m] = np.log10(b[m])
+    theta = cdf_transform(np.asarray(theta_t, dtype=float), b.T)
+    theta[..., m] = 10**theta[..., m]
+    return theta
+
 
 def _gaussian_cdf(x, mu, sigma):
     """ CDF of a Gaussian distribution.
