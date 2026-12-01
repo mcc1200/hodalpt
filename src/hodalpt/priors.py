@@ -11,6 +11,7 @@ from scipy.special import erf, erfinv
 from pathlib import Path
 import torch
 import sbi
+import pickle
 
 # best-fit nmean (fit to fiducial HOD)
 nmean_bf = np.array([[9.8537e-05, 4.2518e-05, 3.3140e-06],
@@ -171,15 +172,15 @@ def sample_bias_realspace_conservative(seed, model='nonlocal2'):
         # knots
         sample_nmean[0,0] = 10**rng.uniform(np.log10(3e-5), np.log10(3e-4)) 
         sample_nmean[0,1] = 10**rng.uniform(np.log10(1e-5), np.log10(1e-4)) 
-        sample_nmean[0,2] = 10**rng.uniform(np.log10(1e-6), np.log10(1e-5)) 
+        sample_nmean[0,2] = 10**rng.uniform(np.log10(1e-7), np.log10(1e-5)) 
         # filaments
         sample_nmean[1,0] = 10**rng.uniform(np.log10(1e-5), np.log10(1e-4)) 
         sample_nmean[1,1] = 10**rng.uniform(np.log10(5e-5), np.log10(5e-4)) 
-        sample_nmean[1,2] = 10**rng.uniform(np.log10(1e-5), np.log10(1e-4)) 
+        sample_nmean[1,2] = 10**rng.uniform(np.log10(1e-6), np.log10(1e-5)) 
         # sheets 
-        sample_nmean[2,0] = 10**rng.uniform(np.log10(1e-6), np.log10(1e-5)) 
-        sample_nmean[2,1] = 10**rng.uniform(np.log10(5e-6), np.log10(5e-5)) 
-        sample_nmean[2,2] = 10**rng.uniform(np.log10(5e-6), np.log10(5e-5)) 
+        sample_nmean[2,0] = 10**rng.uniform(np.log10(1e-7), np.log10(1e-5)) 
+        sample_nmean[2,1] = 10**rng.uniform(np.log10(1e-6), np.log10(1e-5)) 
+        sample_nmean[2,2] = 10**rng.uniform(np.log10(1e-7), np.log10(5e-6)) 
 
         # sample alpha
         sample_alpha = np.zeros((4,4))
@@ -194,11 +195,11 @@ def sample_bias_realspace_conservative(seed, model='nonlocal2'):
 
         # sample rhoeps 
         sample_rhoeps = np.zeros((4,4))
-        sample_rhoeps[:3,:3] = rng.uniform(1.0, 20, size=(3,3)) # modified
+        sample_rhoeps[:3,:3] = rng.uniform(1.0, 200, size=(3,3)) # modified
 
         # sample eps
         sample_eps = np.zeros((4,4))
-        sample_eps[:3,:3] = rng.uniform(0., 4, size=(3,3))
+        sample_eps[:3,:3] = rng.uniform(0.01, 4, size=(3,3))
         
         theta = {'nmean': sample_nmean, 
                  'alpha': sample_alpha, 
@@ -208,6 +209,28 @@ def sample_bias_realspace_conservative(seed, model='nonlocal2'):
     else: 
         raise NotImplementedError
     return theta
+
+
+def sample_bias_realspace_conservative_arr(n_samples, seed=None):
+    rng = np.random.default_rng(seed)
+    n = n_samples
+    logu = lambda lo, hi: 10**rng.uniform(np.log10(lo), np.log10(hi), size=n)
+
+    nmean = np.zeros((n, 4, 4))
+    bounds = {(0,0): (3e-5, 3e-4), (0,1): (1e-5, 1e-4), (0,2): (1e-7, 1e-5),
+              (1,0): (1e-5, 1e-4), (1,1): (5e-5, 5e-4), (1,2): (1e-6, 1e-5),
+              (2,0): (1e-7, 1e-5), (2,1): (1e-6, 1e-5), (2,2): (1e-7, 5e-6)}
+    for (i, j), (lo, hi) in bounds.items():
+        nmean[:, i, j] = logu(lo, hi)
+
+    alpha = np.zeros((n, 4, 4));  alpha[:, :3, :3] = rng.uniform(0.01, 3, size=(n, 3, 3))
+    alpha[:, 1, 1] = rng.uniform(0.01, 4, size=n)          # alpha_ff up to 4
+    beta = np.zeros((n, 4, 4));   beta[:, :3, :3] = rng.uniform(0.1, 100, size=(n, 3, 3))
+    rhoeps = np.zeros((n, 4, 4)); rhoeps[:, :3, :3] = rng.uniform(1.0, 200, size=(n, 3, 3))
+    eps = np.zeros((n, 4, 4));    eps[:, :3, :3] = rng.uniform(0.01, 4, size=(n, 3, 3))
+
+    return [{'nmean': nmean[k], 'alpha': alpha[k], 'beta': beta[k],
+             'rhoeps': rhoeps[k], 'eps': eps[k]} for k in range(n)]
 
 def sample_HOD(seed): 
     ''' sample HOD parameters from Gaussian priors set around SIMBIG CMASS
