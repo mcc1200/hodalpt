@@ -2,7 +2,7 @@
 rockstar_hod_LHC_pylauncher.py
 
 Runs rockstar_hod_LHC.py (Rockstar halos + the N_REAL HOD draws of one LHC
-cosmology) for the cosmologies in paramlist_hod_nlbflow.h5 across TACC nodes
+cosmology) for the cosmologies in the paramlist file across TACC nodes
 with pylauncher. One task = one cosmology. i0, i1 are ROW indices (idx_cosmo in
 [i0, i1), clipped to the number of rows), not LHC indices.
 
@@ -10,6 +10,9 @@ with pylauncher. One task = one cosmology. i0, i1 are ROW indices (idx_cosmo in
     2. python rockstar_hod_LHC_pylauncher.py run   0 3 --nodes 1 --time 1 --queue development --measure
     3. python rockstar_hod_LHC_pylauncher.py run   0 100 --nodes 2 --time 2
     4. python rockstar_hod_LHC_pylauncher.py check 0 100
+
+Add --paramfn paramlist_hod_senseflow.hdf5 to every call for the sense flow test set
+(900 cosmologies; default is paramlist_hod_nlbflow.h5, the NLB flow test set).
 
 `run` skips cosmologies whose block file (<i_lhc>/bias/HOD/spec.noRSD.<i_lhc>.h5,
 new layout, all N_REAL realizations) is already written. Spec files from the old
@@ -26,23 +29,23 @@ import os
 import sys
 import numpy as np
 
-from rockstar_hod_LHC import hod_complete, load_params, n_cosmo, partial_path, lhc_paths
+from rockstar_hod_LHC import PARAMFN, hod_complete, load_params, n_cosmo, partial_path, lhc_paths
 
 SCRIPTDIR = os.path.dirname(os.path.abspath(__file__))
 WORKER = os.path.join(SCRIPTDIR, 'rockstar_hod_LHC.py')
 
 
-def cosmo_batch(i0, i1):
-    '''Cosmology indices [i0, i1) (rows of paramlist_hod_nlbflow.h5), clipped to its length.'''
-    return list(range(i0, min(i1, n_cosmo())))
+def cosmo_batch(i0, i1, paramfn):
+    '''Cosmology indices [i0, i1) (rows of the paramlist file), clipped to its length.'''
+    return list(range(i0, min(i1, n_cosmo(paramfn))))
 
 
-def _i_lhc(idx_cosmo):
-    return load_params(idx_cosmo)[0]
+def _i_lhc(idx_cosmo, paramfn):
+    return load_params(idx_cosmo, paramfn)[0]
 
 
-def run_rockstar_hod_LHC_pylauncher(idx_batch, tag, nodes=2, time=2., queue='normal', cores=10,
-                                    measure=False):
+def run_rockstar_hod_LHC_pylauncher(idx_batch, tag, paramfn, nodes=2, time=2., queue='normal',
+                                    cores=10, measure=False):
     '''Submit rockstar_hod_LHC.py for each cosmology index in idx_batch via pylauncher.
 
     measure : wrap each task in `/usr/bin/time -v`, so its log ends with the
@@ -51,7 +54,7 @@ def run_rockstar_hod_LHC_pylauncher(idx_batch, tag, nodes=2, time=2., queue='nor
     workdir = os.environ.get('WORK', os.getcwd())
     scratch = os.environ.get('SCRATCH', workdir)
 
-    todo = [i for i in idx_batch if not hod_complete(_i_lhc(i))]
+    todo = [i for i in idx_batch if not hod_complete(_i_lhc(i, paramfn))]
     print('%i in batch: %i already complete, %i to run'
           % (len(idx_batch), len(idx_batch) - len(todo), len(todo)))
     if not todo:
@@ -67,7 +70,8 @@ def run_rockstar_hod_LHC_pylauncher(idx_batch, tag, nodes=2, time=2., queue='nor
     with open(cmdfile, 'w') as f:
         prefix = '/usr/bin/time -v ' if measure else ''
         for i in todo:
-            f.write('%spython %s %i > %s/cosmo_%i.log 2>&1\n' % (prefix, WORKER, i, logdir, i))
+            f.write('%spython %s %i --paramfn %s > %s/cosmo_%i.log 2>&1\n'
+                    % (prefix, WORKER, i, paramfn, logdir, i))
     print('wrote %i commandlines to %s' % (len(todo), cmdfile))
 
     pyl_workdir_base = os.path.join(scratch, 'pylauncher_rockstar_hod_LHC_%s' % tag)
@@ -115,11 +119,11 @@ def run_rockstar_hod_LHC_pylauncher(idx_batch, tag, nodes=2, time=2., queue='nor
     return None
 
 
-def check_rockstar_hod_LHC(idx_batch):
+def check_rockstar_hod_LHC(idx_batch, paramfn):
     '''Print status counts for idx_batch.'''
     done, partial, old, todo = [], [], [], []
     for i in idx_batch:
-        i_lhc = _i_lhc(i)
+        i_lhc = _i_lhc(i, paramfn)
         fname = lhc_paths(i_lhc)['fname_HOD']
         if hod_complete(i_lhc):
             done.append(i)
@@ -153,6 +157,7 @@ if __name__ == '__main__':
     p.add_argument('cmd', choices=['run', 'check'])
     p.add_argument('i0', type=int)
     p.add_argument('i1', type=int)
+    p.add_argument('--paramfn', default=str(PARAMFN), help='paramlist file: which test set to run')
     p.add_argument('--nodes', type=int, default=2)
     p.add_argument('--time', type=float, default=2.)
     p.add_argument('--queue', type=str, default='normal')
@@ -161,10 +166,12 @@ if __name__ == '__main__':
                    help='log per-task peak memory and wall time via /usr/bin/time -v')
     args = p.parse_args()
 
-    batch = cosmo_batch(args.i0, args.i1)
+    paramfn = os.path.abspath(args.paramfn)   # the tasks run from another directory
+    batch = cosmo_batch(args.i0, args.i1, paramfn)
     if args.cmd == 'run':
-        run_rockstar_hod_LHC_pylauncher(batch, '%i_%i' % (args.i0, args.i1), nodes=args.nodes,
+        tag = '%s_%i_%i' % (os.path.basename(paramfn).split('.')[0], args.i0, args.i1)
+        run_rockstar_hod_LHC_pylauncher(batch, tag, paramfn, nodes=args.nodes,
                                         time=args.time, queue=args.queue, cores=args.cores_per_task,
                                         measure=args.measure)
     else:
-        check_rockstar_hod_LHC(batch)
+        check_rockstar_hod_LHC(batch, paramfn)

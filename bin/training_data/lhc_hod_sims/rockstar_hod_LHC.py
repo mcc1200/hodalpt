@@ -1,12 +1,15 @@
 '''
 rockstar_hod_LHC.py: rockstar+HOD test set for the NLB flow. For one Quijote LHC
 cosmology, read the Rockstar halos once, populate them with the N_REAL HOD draws
-paired with it in paramlist_hod_nlbflow.h5 (written by paramlist.py) and save all
-their summary statistics in ONE file.
+paired with it in the paramlist file and save all their summary statistics in ONE file.
 
-    python rockstar_hod_LHC.py <idx_cosmo> [--overwrite]
+    python rockstar_hod_LHC.py <idx_cosmo> [--paramfn FILE] [--overwrite]
 
-idx_cosmo is the row of i_lhc / theta_cosmo / theta_hod in paramlist_hod_nlbflow.h5
+--paramfn picks the set (N_COSMO and N_REAL are whatever that file holds):
+    paramlist_hod_nlbflow.h5      (default) NLB flow test set, written by paramlist.py
+    paramlist_hod_senseflow.hdf5  sense flow test set, written by paramlist_sense_eval.py
+
+idx_cosmo is the row of i_lhc / theta_cosmo / theta_hod in the paramlist file
 (0 .. N_COSMO-1), NOT the LHC index itself.
 
     output: <LHC_ROOT>/<i_lhc>/bias/HOD/spec.noRSD.<i_lhc>.h5
@@ -18,6 +21,7 @@ functions, so x and the file layout are those of the NLB flow training set (thet
 file from the old pipeline (one HOD, old bispectrum) lacks the 'ok' dataset, counts
 as incomplete and is replaced.
 '''
+import argparse
 import os
 import sys
 import time
@@ -34,20 +38,20 @@ from alpt_nlb import (open_partial, partial_path, save_realization, finalize_blo
                       REAL_KEYS, FILE_KEYS, LBOX, ZSNAP, NTHREADS)
 
 LHC_ROOT = Path('/corral/utexas/AST25023/simbig/quijote/latinhypercube_hr')
-PARAMFN  = SCRIPTDIR / 'paramlist_hod_nlbflow.h5'
+PARAMFN  = SCRIPTDIR / 'paramlist_hod_nlbflow.h5'   # default paramlist; see --paramfn
 
 SEED_GAL = 20261201  # HOD population seed for (idx_cosmo, j): SEED_GAL + idx_cosmo * N_REAL + j
 
 # ---------------- parameters ----------------
 
-def n_cosmo():
-    """Number of cosmologies in paramlist_hod_nlbflow.h5."""
-    with h5py.File(PARAMFN, 'r') as f:
+def n_cosmo(paramfn=PARAMFN):
+    """Number of cosmologies in the paramlist file."""
+    with h5py.File(paramfn, 'r') as f:
         return f['i_lhc'].shape[0]
 
-def load_params(idx_cosmo):
+def load_params(idx_cosmo, paramfn=PARAMFN):
     """Returns i_lhc, cosmo (5,), theta_hod (N_REAL, 9), hod_keys."""
-    with h5py.File(PARAMFN, 'r') as f:
+    with h5py.File(paramfn, 'r') as f:
         i_lhc     = int(f['i_lhc'][idx_cosmo])
         cosmo     = f['theta_cosmo'][idx_cosmo]
         theta_hod = f['theta_hod'][idx_cosmo]
@@ -134,10 +138,14 @@ def run_hod_block(idx_cosmo, theta_hod, cosmo, hod_keys, path_quij, fname):
 
 
 if __name__ == '__main__':
-    idx_cosmo = int(sys.argv[1])
-    overwrite = '--overwrite' in sys.argv[2:]
+    ap = argparse.ArgumentParser()
+    ap.add_argument('idx_cosmo', type=int)
+    ap.add_argument('--paramfn', default=str(PARAMFN))
+    ap.add_argument('--overwrite', action='store_true')
+    args = ap.parse_args()
+    idx_cosmo, overwrite = args.idx_cosmo, args.overwrite
 
-    i_lhc, cosmo, theta_hod, hod_keys = load_params(idx_cosmo)
+    i_lhc, cosmo, theta_hod, hod_keys = load_params(idx_cosmo, args.paramfn)
     p = lhc_paths(i_lhc)
     fname_HOD = str(p['fname_HOD'])
 
