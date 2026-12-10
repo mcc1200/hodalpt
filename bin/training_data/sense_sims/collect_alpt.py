@@ -63,8 +63,9 @@ def _load(fn):
                 ngs=f['ngs'][:][ok],
                 shotnoise=f['shotnoise'][:][ok],
                 p0=f['p0'][:][ok][:, kmask],
-                b123=f['b123'][:][ok][:, klim],
-                q123=f['q123'][:][ok][:, klim],
+                # float32: the bispectra are ~2.4 GB each in float64, too much for a login node
+                b123=f['b123'][:][ok][:, klim].astype(np.float32),
+                q123=f['q123'][:][ok][:, klim].astype(np.float32),
                 cic_pdf=f['cic_pdf'][:][ok],
                 # shared across realizations and files
                 k=k[kmask], nmodes=f['nmodes'][:][kmask],
@@ -107,8 +108,9 @@ def collect(out_fn):
             if d[key].shape != ref[key].shape or not np.allclose(d[key], ref[key]):
                 raise SystemExit(f'{key} in idx_cosmo={i} differs from idx_cosmo={idx[0]}')
 
-    out = {key: np.concatenate([d[key] for d in blocks]) for key in ('idx_real', 'cosmo') + ROW_KEYS}
-    out['idx_cosmo'] = np.concatenate([np.full(len(d['idx_real']), i) for i, d in zip(idx, blocks)])
+    out = {'idx_cosmo': np.concatenate([np.full(len(d['idx_real']), i) for i, d in zip(idx, blocks)])}
+    for key in ('idx_real', 'cosmo') + ROW_KEYS:   # pop: free each block's copy once it is concatenated
+        out[key] = np.concatenate([d.pop(key) for d in blocks])
     for key in SHARED_KEYS:
         out[key] = ref[key]
 
