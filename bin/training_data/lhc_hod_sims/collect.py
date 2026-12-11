@@ -4,6 +4,8 @@ Collect the rockstar+HOD block files into one evaluation set for the NLB flow.
 Usage:
     python collect.py
 
+(collect_sensetest.py does the same for the sense flow test set.)
+
 Reads <LHC_ROOT>/<i_lhc>/bias/HOD/spec.noRSD.<i_lhc>.h5 (written by
 rockstar_hod_LHC.py, N_REAL HOD draws per file) for every cosmology in
 paramlist_hod_nlbflow.h5 and writes nlb_flow_hod_evalset.hdf5 next to this script,
@@ -24,6 +26,8 @@ import os
 
 import h5py
 import numpy as np
+
+from pathlib import Path
 
 from rockstar_hod_LHC import LBOX, PARAMFN, hod_complete, lhc_paths
 
@@ -65,8 +69,8 @@ def _load(fn):
         )
 
 
-def collect(out_fn):
-    with h5py.File(PARAMFN, 'r') as f:
+def collect(out_fn, paramfn=PARAMFN):
+    with h5py.File(paramfn, 'r') as f:
         i_lhc_all = f['i_lhc'][:]
         theta_hod = f['theta_hod'][:]
         hod_keys  = list(f.attrs['HOD_KEYS'])
@@ -81,7 +85,7 @@ def collect(out_fn):
         # the block must have been made from the current paramlist
         if not np.array_equal(d['theta'], theta_hod[i][d['idx_real']]):
             raise SystemExit(f'theta in the block file of idx_cosmo={i} (LHC {i_lhc}) is not '
-                             f'theta_hod[{i}] of {PARAMFN.name}')
+                             f'theta_hod[{i}] of {Path(paramfn).name}')
         blocks.append(d)
         idx.append(i)
     if not blocks:
