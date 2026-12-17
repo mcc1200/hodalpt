@@ -13,6 +13,11 @@ nlb_flow_trainset.hdf5 next to this script, one row per successful realization:
     p0 (N, nk), b123 / q123 (N, ntri), cic_pdf (N, nbin)
     k, nmodes, i_k1, i_k2, i_k3, cic_pdf_edges   shared by all rows (cuts already applied)
 
+With WIDENED_NLB_PRIOR (set in alpt_nlb.py) the block files, paramlist and output all
+carry a _wide suffix, and idx_cosmo is offset by WIDE_IDX_OFFSET: its cosmologies are not
+those of paramlist.h5, so no idx_cosmo is shared when the two datasets are combined.
+idx_cosmo - WIDE_IDX_OFFSET is the row of paramlist_wide.h5.
+
 Realizations flagged ok=False by alpt_nlb.py are dropped, and a file that fails
 to read is dropped entirely, so all per-row arrays line up. Rows are ordered by
 (idx_cosmo, idx_real).
@@ -34,13 +39,15 @@ kmax        = 1.0
 kmin_bispec = 0.0
 k_fund      = 2 * np.pi / LBOX   # fundamental wavenumber
 N_WORKERS   = 16
+WIDE_IDX_OFFSET = 2000           # number of cosmologies in paramlist.h5
 
 ROW_KEYS    = ('theta', 'ngs', 'shotnoise', 'p0', 'b123', 'q123', 'cic_pdf')
 SHARED_KEYS = ('k', 'nmodes', 'i_k1', 'i_k2', 'i_k3', 'cic_pdf_edges')
 
 
 def _cosmo_idx(fn):
-    return int(os.path.basename(fn).split('.')[2])
+    '''spec.noRSD.12.h5 or spec.noRSD.12_wide.h5 -> 12'''
+    return int(os.path.basename(fn).split('.')[2].removesuffix('_wide'))
 
 
 def _load(fn):
@@ -79,6 +86,7 @@ def collect(out_fn, widened=WIDENED_NLB_PRIOR):
     files = glob.glob(f"{NLB_ROOT}/spec/spec.noRSD.*{suffix}.h5")
     if not widened:
         files = [f for f in files if not f.endswith("_wide.h5")]
+    files = sorted(files, key=_cosmo_idx)
     if not files:
         raise SystemExit(f'no block files found in {NLB_ROOT}/spec')
     n_expected = n_cosmo()
@@ -109,6 +117,8 @@ def collect(out_fn, widened=WIDENED_NLB_PRIOR):
 
     out = {key: np.concatenate([d[key] for d in blocks]) for key in ('idx_real', 'cosmo') + ROW_KEYS}
     out['idx_cosmo'] = np.concatenate([np.full(len(d['idx_real']), i) for i, d in zip(idx, blocks)])
+    if widened:
+        out['idx_cosmo'] += WIDE_IDX_OFFSET
     for key in SHARED_KEYS:
         out[key] = ref[key]
 
@@ -133,6 +143,7 @@ def collect(out_fn, widened=WIDENED_NLB_PRIOR):
             f.create_dataset(key, data=val)
         f.attrs['kmax'] = kmax
         f.attrs['kmin_bispec'] = kmin_bispec
+        f.attrs['idx_cosmo_offset'] = WIDE_IDX_OFFSET if widened else 0
         f.attrs['n_cosmo_expected'] = n_expected
         f.attrs['n_cosmo_collected'] = len(blocks)
     os.replace(tmp, out_fn)

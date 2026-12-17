@@ -36,8 +36,13 @@ if WIDENED_NLB_PRIOR:
 else:
     PARAMFN   = SCRIPTDIR / 'paramlist.h5'  # theta_cosmo (N_COSMO, 5), theta_nlb (N_COSMO, N_REAL, 5, 4, 4)
 
-SEED_IC  = 20261127  # ALPT IC seed for cosmology i:          SEED_IC + i
-SEED_GAL = 20261128  # galaxy sampling seed for (i, j):       SEED_GAL + (i * N_REAL + j) * SEED_STRIDE
+# ALPT IC seed for cosmology i:     SEED_IC + i
+# galaxy sampling seed for (i, j):  SEED_GAL + (i * N_REAL + j) * SEED_STRIDE
+# The two priors use disjoint seed ranges, so their training sets can be combined.
+if WIDENED_NLB_PRIOR:
+    SEED_IC, SEED_GAL = 40261127, 200261128
+else:
+    SEED_IC, SEED_GAL = 20261127, 20261128
 SEED_STRIDE = 1000   # > 2 * NGRID: CSbox_galaxy seeds one stream per grid slab in two functions
 NGRID, LBOX, ZSNAP = 256, 1000., 0.5
 

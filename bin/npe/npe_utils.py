@@ -317,6 +317,16 @@ def gauss_to_nlb_theta(theta_t, idx, bounds, log_idx=NMEAN_IDX):
     return theta
 
 
+def load_nlb_prior(test_npz):
+    """(active_idx, bounds, log_idx) the flow's theta was Gaussianized with, from the test file
+    of train_nlb.py. Files without bounds predate the widened prior: conservative."""
+    with np.load(test_npz) as f:
+        active_idx = f['active_idx']
+        if 'bounds' not in f:
+            return active_idx, get_nlb_bounds_conservative(), NMEAN_IDX
+        return active_idx, f['bounds'], active_idx[f['log_cols']]
+
+
 def _gaussian_cdf(x, mu, sigma):
     """ CDF of a Gaussian distribution.
 

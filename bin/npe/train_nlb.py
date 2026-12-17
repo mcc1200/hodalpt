@@ -7,7 +7,8 @@ from torch import nn
 import optuna
 # from npe_utils.py (in hodalpt/bin/npe)
 # from scipy.special import erf, erfinv
-from npe_utils import nlb_theta_to_gauss, get_nlb_bounds_conservative, load_data, get_pruned_indices, get_nlb_bounds_widened
+from npe_utils import (nlb_theta_to_gauss, load_data, get_pruned_indices, get_nlb_bounds_conservative,
+                       get_nlb_bounds_widened, NMEAN_IDX, LOG_IDX_WIDENED)
 from sbi import utils as Ut
 from sbi.neural_nets import posterior_nn
 from sbi import inference as Inference
@@ -18,9 +19,10 @@ import matplotlib.pyplot as plt
 output_dir = '/Users/mcc3842/CosmicSim2025/hodalpt/bin/npe' # local
 studies_dir   = os.path.join(output_dir, 'studies')
 WIDENED_NLB_PRIOR = True
-suffix = "_wide" if WIDENED_NLB_PRIOR else ""
+COMBINE_PRIORS    = True   # with WIDENED_NLB_PRIOR: train on the conservative set as well
 
-infn_NLB = os.path.join(output_dir, 'data', f'nlb_flow_trainset{suffix}.hdf5')
+suffixes = ['_wide', ''] if WIDENED_NLB_PRIOR and COMBINE_PRIORS else ['_wide'] if WIDENED_NLB_PRIOR else ['']
+infns_NLB = [os.path.join(output_dir, 'data', f'nlb_flow_trainset{s}.hdf5') for s in suffixes]
 sumstat     = 'pdf+p0'#+q123'# 'pdf+p0+q123' # sys.argv[1] # use p0, p2, q123
 
 exp         = 1
@@ -53,29 +55,33 @@ if cuda:
 
 zscore_str = '.zscore' if spec_zscore else ''
 nolog_str = '.nolog' if nolog else ''
-test_name = 'test_data.NLB.exp%s.%s.%s.%s%s%s.npz' % (
-    exp, sumstat, kmax, ['noemb', 'emb'][emb], zscore_str, nolog_str,
+wide_str = {1: '.wide', 2: '.wide+cons'}[len(infns_NLB)] if WIDENED_NLB_PRIOR else ''
+test_name = 'test_data.NLB.exp%s.%s.%s.%s%s%s%s.npz' % (
+    exp, sumstat, kmax, ['noemb', 'emb'][emb], zscore_str, nolog_str, wide_str,
 )
 
-f = h5py.File(infn_NLB)
-theta, cosmo, ngs, p0, _, q123, pdf, klim = load_data(f, kmin, kmax, has_p2=False, has_pdf=True)
-idx_cosmo = f['idx_cosmo'][...]   # (N,) cosmology of each row; 25 rows share one DM field
+files = [h5py.File(fn) for fn in infns_NLB]
+data  = [load_data(f, kmin, kmax, has_p2=False, has_pdf=True) for f in files]
+theta, cosmo, ngs, p0, q123, pdf = [np.concatenate([d[i] for d in data]) for i in (0, 1, 2, 3, 5, 6)]
+klim  = data[0][7]   # triangle cut, the same for every file
+idx_cosmo = np.concatenate([f['idx_cosmo'][...] for f in files])   # (N,) cosmology of each row; 25 rows share one DM field
+idx_real  = np.concatenate([f['idx_real'][...] for f in files])
+assert len(np.unique(idx_cosmo)) == sum(len(np.unique(f['idx_cosmo'][...])) for f in files), \
+    'the datasets share idx_cosmo values: recollect the wide set with the offset of collect.py'
 
 
-# no_rsd currently always means the conservative-prior training set
-# (bias_fid_NLB_noRSD_data.hdf5, sampled via sample_bias_realspace_conservative()
-# -- see infn_NLB above); the RSD path (bias_fid_NLB_data.hdf5) is still
-# sampled via sample_bias(), the base/non-conservative priors.
+# prior the training set was sampled from (training_data/nlb_sims/paramlist.py); the widened
+# bounds contain the conservative ones, so they also hold for the combined set
 if WIDENED_NLB_PRIOR:
-    bounds = get_nlb_bounds_widened()
+    bounds, log_idx = get_nlb_bounds_widened(), LOG_IDX_WIDENED
 else:
-    bounds  = get_nlb_bounds_conservative() 
+    bounds, log_idx = get_nlb_bounds_conservative(), NMEAN_IDX
 _, active_idx = get_pruned_indices()           # 49 active columns (35 void/4th-col dropped)
 active_idx = active_idx[active_idx < 80]   # (45,)
 
-# (N, 45), no infs; nmean (log-uniform prior) goes through log10. Invert with
-# npe_utils.gauss_to_nlb_theta(theta_t, active_idx, bounds)
-theta_t = nlb_theta_to_gauss(theta[:, active_idx], active_idx, bounds)
+# (N, 45), no infs; log-uniform columns (log_idx) go through log10. Invert with
+# npe_utils.gauss_to_nlb_theta(theta_t, active_idx, bounds, log_idx)
+theta_t = nlb_theta_to_gauss(theta[:, active_idx], active_idx, bounds, log_idx)
 
 
 test_data_path = os.path.join(studies_dir, test_name)
@@ -126,9 +132,11 @@ y_test = torch.tensor(theta_t[itest].astype(np.float32))
 x_test = torch.tensor(X_t[itest].astype(np.float32))
 
 # active_idx: columns of the (80,) NLB theta that the flow models, in y order
+# bounds (80, 2), log_cols (45,): the prior theta was Gaussianized with; read by npe_utils.load_nlb_prior
 np.savez(test_data_path, x_test=x_test, y_test=y_test,
-         active_idx=active_idx, test_cosmo=test_cosmo,
-         idx_cosmo_test=idx_cosmo[itest], idx_real_test=f['idx_real'][...][itest])
+         active_idx=active_idx, bounds=bounds, log_cols=np.isin(active_idx, log_idx),
+         test_cosmo=test_cosmo,
+         idx_cosmo_test=idx_cosmo[itest], idx_real_test=idx_real[itest])
 print('reserving %i cosmologies (%i sims) for testing at %s' % (n_test_cosmo, len(itest), test_data_path))
 
 # --- smoke test diagnostics ---
@@ -149,8 +157,8 @@ print('x_train shape:', x_train.shape, '  y_train shape:', y_train.shape)
 ##################################################################################
 # Optuna Parameters
 
-study_name = 'qphi.NLB.exp%s.%s.%s.%s%s%s%s.noRSD' % (
-    exp, nf_model, sumstat, kmax, ['noemb', 'emb'][emb], zscore_str, nolog_str
+study_name = 'qphi.NLB.exp%s.%s.%s.%s%s%s%s%s.noRSD' % (
+    exp, nf_model, sumstat, kmax, ['noemb', 'emb'][emb], zscore_str, nolog_str, wide_str
 )
 n_jobs     = 1
 os.makedirs(os.path.join(studies_dir, study_name), exist_ok=True)

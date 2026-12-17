@@ -1,6 +1,7 @@
 """
 Script to generate theta_NLB and Omega_cosmo for the NLB flow trainingset. 
 Should be reproducible. Output writes to paramlist.h5
+(paramlist_wide.h5 if WIDENED_NLB_PRIOR: independent cosmologies and theta_NLB draws).
 """
 
 import pickle
@@ -11,11 +12,12 @@ import torch
 from scipy.special import erf
 
 # ---------------- config ----------------
-SEED_COSMO = 20261106        # flow (torch) and extra params (numpy)
+WIDENED_NLB_PRIOR = True
+# the two priors use different seeds, so their training sets can be combined
+SEED_COSMO = 30261106 if WIDENED_NLB_PRIOR else 20261106   # flow (torch) and extra params (numpy)
 SEED_NLB   = SEED_COSMO + 1  # must differ from the numpy seed used for extras
 N_COSMO, N_REAL = 2000, 25
 NG_FID = 444682
-WIDENED_NLB_PRIOR = True
 COSMO_KEYS = ('Omega_m', 'Omega_b', 'h', 'n_s', 'sigma_8')
 NLB_KEYS   = ('alpha', 'beta', 'nmean', 'rhoeps', 'eps')
 
@@ -120,7 +122,7 @@ if WIDENED_NLB_PRIOR:
 else:
     outname = 'paramlist.h5'
     theta_nlb = sample_bias_realspace_conservative_vec(N_COSMO * N_REAL, seed=SEED_NLB)
-    
+
 theta_nlb = theta_nlb.reshape(N_COSMO, N_REAL, len(NLB_KEYS), 4, 4)
 
 
