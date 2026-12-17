@@ -25,10 +25,10 @@ from concurrent.futures import ProcessPoolExecutor
 import h5py
 import numpy as np
 
-from alpt_nlb import NLB_ROOT, LBOX, n_cosmo
-
+from alpt_nlb import NLB_ROOT, LBOX, n_cosmo, WIDENED_NLB_PRIOR
+suffix = "_wide" if WIDENED_NLB_PRIOR else ""
 out_dir = os.path.dirname(os.path.abspath(__file__))
-out_fn  = f'{out_dir}/nlb_flow_trainset.hdf5'
+out_fn  = f'{out_dir}/nlb_flow_trainset{suffix}.hdf5'
 
 kmax        = 1.0
 kmin_bispec = 0.0
@@ -74,8 +74,11 @@ def _load(fn):
         return f'{type(e).__name__}: {e}'
 
 
-def collect(out_fn):
-    files = sorted(glob.glob(f'{NLB_ROOT}/spec/spec.noRSD.*.h5'), key=_cosmo_idx)
+def collect(out_fn, widened=WIDENED_NLB_PRIOR):
+    suffix = "_wide" if widened else ""
+    files = glob.glob(f"{NLB_ROOT}/spec/spec.noRSD.*{suffix}.h5")
+    if not widened:
+        files = [f for f in files if not f.endswith("_wide.h5")]
     if not files:
         raise SystemExit(f'no block files found in {NLB_ROOT}/spec')
     n_expected = n_cosmo()

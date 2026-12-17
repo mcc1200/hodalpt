@@ -7,7 +7,7 @@ from torch import nn
 import optuna
 # from npe_utils.py (in hodalpt/bin/npe)
 # from scipy.special import erf, erfinv
-from npe_utils import nlb_theta_to_gauss, get_nlb_bounds_conservative, load_data, get_pruned_indices
+from npe_utils import nlb_theta_to_gauss, get_nlb_bounds_conservative, load_data, get_pruned_indices, get_nlb_bounds_widened
 from sbi import utils as Ut
 from sbi.neural_nets import posterior_nn
 from sbi import inference as Inference
@@ -17,10 +17,11 @@ import matplotlib.pyplot as plt
 # change for TACC
 output_dir = '/Users/mcc3842/CosmicSim2025/hodalpt/bin/npe' # local
 studies_dir   = os.path.join(output_dir, 'studies')
+WIDENED_NLB_PRIOR = True
+suffix = "_wide" if WIDENED_NLB_PRIOR else ""
 
-
-infn_NLB = os.path.join(output_dir, 'data', 'nlb_flow_trainset.hdf5')
-sumstat     = 'pdf+p0+q123'# 'pdf+p0+q123' # sys.argv[1] # use p0, p2, q123
+infn_NLB = os.path.join(output_dir, 'data', f'nlb_flow_trainset{suffix}.hdf5')
+sumstat     = 'pdf+p0'#+q123'# 'pdf+p0+q123' # sys.argv[1] # use p0, p2, q123
 
 exp         = 1
 kmin        = 0.01
@@ -65,7 +66,10 @@ idx_cosmo = f['idx_cosmo'][...]   # (N,) cosmology of each row; 25 rows share on
 # (bias_fid_NLB_noRSD_data.hdf5, sampled via sample_bias_realspace_conservative()
 # -- see infn_NLB above); the RSD path (bias_fid_NLB_data.hdf5) is still
 # sampled via sample_bias(), the base/non-conservative priors.
-bounds  = get_nlb_bounds_conservative() 
+if WIDENED_NLB_PRIOR:
+    bounds = get_nlb_bounds_widened()
+else:
+    bounds  = get_nlb_bounds_conservative() 
 _, active_idx = get_pruned_indices()           # 49 active columns (35 void/4th-col dropped)
 active_idx = active_idx[active_idx < 80]   # (45,)
 
@@ -89,6 +93,8 @@ if sumstat == 'q123':
     x_spec = q123
 if sumstat == 'p0+q123':
     x_spec = np.hstack([p0, q123])
+if sumstat == 'pdf+p0':
+    x_spec = np.hstack([pdf, p0])
 if sumstat == 'pdf+p0+q123':
     x_spec = np.hstack([pdf, p0, q123])
 

@@ -15,7 +15,7 @@ SEED_COSMO = 20261106        # flow (torch) and extra params (numpy)
 SEED_NLB   = SEED_COSMO + 1  # must differ from the numpy seed used for extras
 N_COSMO, N_REAL = 2000, 25
 NG_FID = 444682
-
+WIDENED_NLB_PRIOR = True
 COSMO_KEYS = ('Omega_m', 'Omega_b', 'h', 'n_s', 'sigma_8')
 NLB_KEYS   = ('alpha', 'beta', 'nmean', 'rhoeps', 'eps')
 
@@ -72,6 +72,37 @@ def sample_bias_realspace_conservative_vec(n_samples, seed=None):
     theta = {'nmean': nmean, 'alpha': alpha, 'beta': beta, 'rhoeps': rhoeps, 'eps': eps}
     return np.stack([theta[k] for k in NLB_KEYS], axis=1)   
 
+def sample_bias_realspace_widened_vec(n_samples, seed=None):
+    '''sample_bias_realspace_conservative_vec, widened only where the NLB flow (trial 52,
+    pdf+p0+q123) piles up against the prior at HOD summaries (bin/npe/hod_prior_pileup.py).
+    Changes are marked. See NLB_PRIOR.md. Environments are (tweb, dweb) with 0 knot, 1 filament, 2 sheet.
+    '''
+    rng = np.random.default_rng(seed)
+    n = n_samples
+    logu = lambda lo, hi: 10**rng.uniform(np.log10(lo), np.log10(hi), size=n)
+
+    nmean = np.zeros((n, 4, 4))
+    bounds = {(0,0): (1e-5, 3e-4),   # floor 3e-5 -> 1e-5
+              (0,1): (1e-5, 3e-4),   # ceiling 1e-4 -> 3e-4
+              (0,2): (1e-7, 1e-5),
+              (1,0): (1e-5, 2e-4),   # ceiling 1e-4 -> 2e-4
+              (1,1): (5e-5, 8e-4),   # ceiling 5e-4 -> 8e-4
+              (1,2): (1e-6, 1e-5),
+              (2,0): (1e-7, 1e-5), (2,1): (1e-6, 1e-5), (2,2): (1e-7, 5e-6)}
+    for (i, j), (lo, hi) in bounds.items():
+        nmean[:, i, j] = logu(lo, hi)
+
+    alpha = np.zeros((n, 4, 4));  alpha[:, :3, :3] = rng.uniform(0.01, 3, size=(n, 3, 3))
+    alpha[:, 0, 0] = rng.uniform(0.01, 5, size=n)          # alpha_kk ceiling 3 -> 5
+    alpha[:, 1, 1] = rng.uniform(0.01, 4, size=n)          # alpha_ff up to 4
+    beta = np.zeros((n, 4, 4));   beta[:, :3, :3] = rng.uniform(0.1, 100, size=(n, 3, 3))
+    rhoeps = np.zeros((n, 4, 4)); rhoeps[:, :3, :3] = rng.uniform(1.0, 200, size=(n, 3, 3))
+    for i, j in ((0, 0), (1, 1)):                          # rhoeps_kk, rhoeps_ff: uniform 1-200 -> log-uniform 0.3-200
+        rhoeps[:, i, j] = logu(0.3, 200)
+    eps = np.zeros((n, 4, 4));    eps[:, :3, :3] = rng.uniform(0.01, 4, size=(n, 3, 3))
+    theta = {'nmean': nmean, 'alpha': alpha, 'beta': beta, 'rhoeps': rhoeps, 'eps': eps}
+    return np.stack([theta[k] for k in NLB_KEYS], axis=1)
+
 # ----------------sampling-----------------------------------
 samples = sample_cosmoprior_ngal(N_COSMO, SEED_COSMO)
 extra = sample_extra(N_COSMO, seed=SEED_COSMO)            # columns: Ob, h, ns
@@ -83,11 +114,17 @@ cosmo = np.column_stack([
     extra[:, 2],              # ns
     samples[:, 1],   # s8
 ])
-
-theta_nlb = sample_bias_realspace_conservative_vec(N_COSMO * N_REAL, seed=SEED_NLB)
+if WIDENED_NLB_PRIOR:
+    outname = 'paramlist_wide.h5'
+    theta_nlb = sample_bias_realspace_widened_vec(N_COSMO * N_REAL, seed=SEED_NLB)
+else:
+    outname = 'paramlist.h5'
+    theta_nlb = sample_bias_realspace_conservative_vec(N_COSMO * N_REAL, seed=SEED_NLB)
+    
 theta_nlb = theta_nlb.reshape(N_COSMO, N_REAL, len(NLB_KEYS), 4, 4)
 
-with h5py.File('paramlist.h5', 'w') as f:
+
+with h5py.File(outname, 'w') as f:
     f['theta_cosmo'] = cosmo
     f.create_dataset('theta_nlb', data=theta_nlb,
                         chunks=(1, N_REAL, len(NLB_KEYS), 4, 4))

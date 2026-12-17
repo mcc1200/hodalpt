@@ -220,6 +220,24 @@ def get_nlb_bounds_conservative():
     return np.vstack([alpha_b, beta_b, nmean_b, rhoeps_b, eps_b])  # (80, 2)
 
 
+def get_nlb_bounds_widened():
+    """
+    (80, 2) prior bounds of sample_bias_realspace_widened_vec() in
+    training_data/nlb_sims/paramlist.py: get_nlb_bounds_conservative() with the changes below.
+    rhoeps kk and ff are log-uniform there, so pass log_idx=LOG_IDX_WIDENED to
+    nlb_theta_to_gauss / gauss_to_nlb_theta.
+    """
+    b = get_nlb_bounds_conservative().reshape(5, 4, 4, 2)   # alpha, beta, nmean, rhoeps, eps
+    b[0, 0, 0] = [0.01, 5.]     # alpha  kk
+    b[2, 0, 0] = [1e-5, 3e-4]   # nmean  kk
+    b[2, 0, 1] = [1e-5, 3e-4]   # nmean  kf
+    b[2, 1, 0] = [1e-5, 2e-4]   # nmean  fk
+    b[2, 1, 1] = [5e-5, 8e-4]   # nmean  ff
+    b[3, 0, 0] = [0.3, 200.]    # rhoeps kk (log-uniform)
+    b[3, 1, 1] = [0.3, 200.]    # rhoeps ff (log-uniform)
+    return b.reshape(80, 2)
+
+
 def get_prior_bounds():
     # from sobol
     cosmo_lower = torch.tensor([0.1, 0.03, 0.5, 0.8, 0.6])
@@ -264,32 +282,35 @@ def inv_cdf_transform(x, bounds):
     """
     return _inv_gaussian_cdf((x - bounds[0]) / (bounds[1] - bounds[0]), 0, 1)
 
-def _nmean_cols(idx):
-    """True where a column of the (80,) NLB theta (given by its index) is an nmean."""
-    idx = np.asarray(idx)
-    return (idx >= 32) & (idx < 48)
+NMEAN_IDX = np.arange(32, 48)                              # log-uniform columns of the conservative prior
+LOG_IDX_WIDENED = np.concatenate([NMEAN_IDX, [48, 53]])    # ... and of the widened one: + rhoeps kk, ff
+
+def _log_cols(idx, log_idx):
+    """True where a column of the (80,) NLB theta (given by its index) has a log-uniform prior."""
+    return np.isin(idx, log_idx)
 
 
-def nlb_theta_to_gauss(theta, idx, bounds):
+def nlb_theta_to_gauss(theta, idx, bounds, log_idx=NMEAN_IDX):
     """Physical NLB theta -> Gaussianized theta.
 
     theta  : (N, len(idx)) columns `idx` of the (80,) NLB vector
     bounds : (80, 2) prior bounds, e.g. get_nlb_bounds_conservative()
 
-    nmean is log-uniform in the prior, so it is transformed in log10 (with log10
-    bounds); everything else is uniform. Inverse: gauss_to_nlb_theta.
+    log_idx: columns of the (80,) vector with a log-uniform prior (nmean by default;
+             LOG_IDX_WIDENED with get_nlb_bounds_widened()). They are transformed in log10
+             (with log10 bounds); everything else is uniform. Inverse: gauss_to_nlb_theta.
     """
     theta, b = np.array(theta, dtype=float), np.array(bounds[idx], dtype=float)
-    m = _nmean_cols(idx)
+    m = _log_cols(idx, log_idx)
     theta[..., m] = np.log10(theta[..., m])
     b[m] = np.log10(b[m])
     return inv_cdf_transform(theta, b.T)
 
 
-def gauss_to_nlb_theta(theta_t, idx, bounds):
+def gauss_to_nlb_theta(theta_t, idx, bounds, log_idx=NMEAN_IDX):
     """Inverse of nlb_theta_to_gauss: Gaussianized theta -> physical NLB theta."""
     b = np.array(bounds[idx], dtype=float)
-    m = _nmean_cols(idx)
+    m = _log_cols(idx, log_idx)
     b[m] = np.log10(b[m])
     theta = cdf_transform(np.asarray(theta_t, dtype=float), b.T)
     theta[..., m] = 10**theta[..., m]

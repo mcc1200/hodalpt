@@ -30,7 +30,11 @@ import numpy as np
 
 NLB_ROOT  = Path('/corral/utexas/AST25023/simbig/alpt/nlb_flow_train/')
 SCRIPTDIR = Path(__file__).resolve().parent
-PARAMFN   = SCRIPTDIR / 'paramlist.h5'  # theta_cosmo (N_COSMO, 5), theta_nlb (N_COSMO, N_REAL, 5, 4, 4)
+WIDENED_NLB_PRIOR = True
+if WIDENED_NLB_PRIOR:
+    PARAMFN = SCRIPTDIR / 'paramlist_wide.h5'
+else:
+    PARAMFN   = SCRIPTDIR / 'paramlist.h5'  # theta_cosmo (N_COSMO, 5), theta_nlb (N_COSMO, N_REAL, 5, 4, 4)
 
 SEED_IC  = 20261127  # ALPT IC seed for cosmology i:          SEED_IC + i
 SEED_GAL = 20261128  # galaxy sampling seed for (i, j):       SEED_GAL + (i * N_REAL + j) * SEED_STRIDE
@@ -67,9 +71,10 @@ def load_params(idx_cosmo):
 
 def alpt_paths(idx_cosmo, root=NLB_ROOT):
     root = Path(root)
+    suffix = "_wide" if WIDENED_NLB_PRIOR else ""
     return dict(
         dm_dir    = root / 'dm' / str(idx_cosmo),
-        fname_NLB = root / 'spec' / f'spec.noRSD.{idx_cosmo}.h5',
+        fname_NLB = root / 'spec' / f'spec.noRSD.{idx_cosmo}{suffix}.h5' 
     )
 
 def alpt_missing(idx_cosmo, root=NLB_ROOT):
