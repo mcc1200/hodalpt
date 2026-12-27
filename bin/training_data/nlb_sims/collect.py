@@ -81,6 +81,16 @@ def _load(fn):
         return f'{type(e).__name__}: {e}'
 
 
+def _append(f, key, val):
+    '''Append rows to the resizable dataset f[key], creating it on first use.'''
+    if key not in f:
+        f.create_dataset(key, data=val, maxshape=(None,) + val.shape[1:], chunks=True)
+    elif len(val):
+        n = len(f[key])
+        f[key].resize(n + len(val), axis=0)
+        f[key][n:] = val
+
+
 def collect(out_fn, widened=WIDENED_NLB_PRIOR):
     suffix = "_wide" if widened else ""
     files = glob.glob(f"{NLB_ROOT}/spec/spec.noRSD.*{suffix}.h5")
@@ -92,62 +102,62 @@ def collect(out_fn, widened=WIDENED_NLB_PRIOR):
     n_expected = n_cosmo()
     print(f'Found {len(files)}/{n_expected} block files in {NLB_ROOT}/spec')
 
+    # stream block by block into the output file: holding every block and then
+    # concatenating needs ~10 GB, more than a login node allows
     t0 = time.time()
-    with ProcessPoolExecutor(max_workers=N_WORKERS) as pool:
-        loaded = list(pool.map(_load, files, chunksize=8))
-    print(f'read in {time.time() - t0:.0f}s')
+    idx, unreadable, ref = [], [], None
+    n_rows, n_attempted = 0, 0
+    n_bad = dict.fromkeys(('p0', 'b123', 'q123', 'cic_pdf'), 0)
+    tmp = out_fn + '.tmp'
+    with h5py.File(tmp, 'w') as f, ProcessPoolExecutor(max_workers=N_WORKERS) as pool:
+        for fn, d in zip(files, pool.map(_load, files, chunksize=8)):
+            i = _cosmo_idx(fn)
+            if isinstance(d, str):
+                print(f'  Skipping idx_cosmo={i}: {d}')
+                unreadable.append(i)
+                continue
+            # the shared arrays must be identical in every file, or the rows are not comparable
+            if ref is None:
+                ref = {key: d[key] for key in SHARED_KEYS}
+            for key in SHARED_KEYS:
+                if d[key].shape != ref[key].shape or not np.allclose(d[key], ref[key]):
+                    raise SystemExit(f'{key} in idx_cosmo={i} differs from idx_cosmo={idx[0]}')
 
-    blocks, idx, unreadable = [], [], []
-    for fn, d in zip(files, loaded):
-        if isinstance(d, str):
-            print(f'  Skipping idx_cosmo={_cosmo_idx(fn)}: {d}')
-            unreadable.append(_cosmo_idx(fn))
-        else:
-            blocks.append(d)
-            idx.append(_cosmo_idx(fn))
-    if not blocks:
-        raise SystemExit('no readable block files')
+            n = len(d['idx_real'])
+            d['idx_cosmo'] = np.full(n, i + (WIDE_IDX_OFFSET if widened else 0))
+            for key in ('idx_cosmo', 'idx_real', 'cosmo') + ROW_KEYS:
+                _append(f, key, d[key])
+            for key in n_bad:
+                n_bad[key] += int((~np.isfinite(d[key])).any(axis=1).sum())
+            idx.append(i)
+            n_rows += n
+            n_attempted += d['n_real']
+        if not idx:
+            raise SystemExit('no readable block files')
 
-    # the shared arrays must be identical in every file, or the rows are not comparable
-    ref = blocks[0]
-    for i, d in zip(idx, blocks):
         for key in SHARED_KEYS:
-            if d[key].shape != ref[key].shape or not np.allclose(d[key], ref[key]):
-                raise SystemExit(f'{key} in idx_cosmo={i} differs from idx_cosmo={idx[0]}')
-
-    out = {key: np.concatenate([d[key] for d in blocks]) for key in ('idx_real', 'cosmo') + ROW_KEYS}
-    out['idx_cosmo'] = np.concatenate([np.full(len(d['idx_real']), i) for i, d in zip(idx, blocks)])
-    if widened:
-        out['idx_cosmo'] += WIDE_IDX_OFFSET
-    for key in SHARED_KEYS:
-        out[key] = ref[key]
+            f.create_dataset(key, data=ref[key])
+        f.attrs['kmax'] = kmax
+        f.attrs['kmin_bispec'] = kmin_bispec
+        f.attrs['idx_cosmo_offset'] = WIDE_IDX_OFFSET if widened else 0
+        f.attrs['n_cosmo_expected'] = n_expected
+        f.attrs['n_cosmo_collected'] = len(idx)
+        shapes = {key: f[key].shape for key in ('theta', 'p0', 'b123')}
+    os.replace(tmp, out_fn)
+    print(f'read and written in {time.time() - t0:.0f}s')
 
     # report
-    n_rows = len(out['idx_cosmo'])
-    n_attempted = sum(d['n_real'] for d in blocks)
     missing = sorted(set(range(n_expected)) - set(idx) - set(unreadable))
-    print(f'{n_rows} rows from {len(blocks)} cosmologies '
+    print(f'{n_rows} rows from {len(idx)} cosmologies '
           f'({n_attempted - n_rows} of {n_attempted} realizations failed and were dropped)')
     if missing:
         print(f'{len(missing)} cosmologies have no block file; first few: {missing[:20]}')
     if unreadable:
         print(f'{len(unreadable)} unreadable block files: {unreadable}')
-    for key in ('p0', 'b123', 'q123', 'cic_pdf'):
-        n_bad = int((~np.isfinite(out[key])).any(axis=1).sum())
-        if n_bad:
-            print(f'WARNING: {n_bad} kept rows have non-finite {key}')
-
-    tmp = out_fn + '.tmp'
-    with h5py.File(tmp, 'w') as f:
-        for key, val in out.items():
-            f.create_dataset(key, data=val)
-        f.attrs['kmax'] = kmax
-        f.attrs['kmin_bispec'] = kmin_bispec
-        f.attrs['idx_cosmo_offset'] = WIDE_IDX_OFFSET if widened else 0
-        f.attrs['n_cosmo_expected'] = n_expected
-        f.attrs['n_cosmo_collected'] = len(blocks)
-    os.replace(tmp, out_fn)
-    print(f'Wrote {out_fn}: theta {out["theta"].shape}, p0 {out["p0"].shape}, b123 {out["b123"].shape}')
+    for key, n in n_bad.items():
+        if n:
+            print(f'WARNING: {n} kept rows have non-finite {key}')
+    print(f'Wrote {out_fn}: theta {shapes["theta"]}, p0 {shapes["p0"]}, b123 {shapes["b123"]}')
 
 
 if __name__ == '__main__':
